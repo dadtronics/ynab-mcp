@@ -146,6 +146,14 @@ def find_account(b, want):
     return find(accts, want, "Account")
 
 
+def payees(b):
+    return [p for p in api("GET", f"/budgets/{b}/payees")["payees"] if not p.get("deleted")]
+
+
+def find_payee(b, want):
+    return find([p for p in payees(b) if not p.get("transfer_account_id")], want, "Payee")
+
+
 def transactions(b, since, type_=None):
     q = {"since_date": since}
     if type_:
@@ -510,6 +518,16 @@ def t_update_transactions(a):
             c = find_category(b, ch["category"])
             u["category_id"] = c["id"]
             what.append(f"category {t.get('category_name') or 'Uncategorized'} -> {c['name']}")
+        if ch.get("payee"):
+            if t.get("transfer_account_id"):
+                raise RuntimeError(f"Transaction {t['id']} is a transfer; change its payee in YNAB itself")
+            name = " ".join(str(ch["payee"]).split())
+            same = [p for p in payees(b) if not p.get("transfer_account_id") and p["name"].lower() == name.lower()]
+            if same:
+                u["payee_id"], name = same[0]["id"], same[0]["name"]
+            else:
+                u["payee_id"], u["payee_name"] = None, name
+            what.append(f"payee {t.get('payee_name') or '(none)'} -> {name}" + ("" if same else " (NEW PAYEE)"))
         if "approved" in ch:
             u["approved"] = bool(ch["approved"])
             what.append(f"approved -> {u['approved']}")
@@ -525,6 +543,44 @@ def t_update_transactions(a):
         desc.append(f"- {t['date']} {money(t['amount'])} {t.get('payee_name') or ''}: " + "; ".join(what))
     return stage(f"Update {len(body)} transaction(s):\n" + "\n".join(desc), "PATCH",
                  f"/budgets/{b}/transactions", {"transactions": body}, b)
+
+
+def t_payees(a):
+    b = budget_id(a)
+    want = (a.get("search") or "").lower()
+    ps = sorted((p for p in payees(b) if not p.get("transfer_account_id") and want in p["name"].lower()),
+                key=lambda p: p["name"].lower())
+    n = int(a.get("limit", 200))
+    head = f"{len(ps)} payees" + (f" matching '{a['search']}'" if want else "") + (f" (first {n})" if len(ps) > n else "")
+    return head + ":\n" + "\n".join(f"{p['name']} | {p['id']}" for p in ps[:n])
+
+
+def t_update_payees(a):
+    b = budget_id(a)
+    changes = a.get("changes") or ([{"payee": a["payee"], "new_name": a.get("new_name")}] if a.get("payee") else [])
+    if not changes:
+        raise RuntimeError("Pass payee + new_name, or a changes list")
+    all_p = [p for p in payees(b) if not p.get("transfer_account_id")]
+    steps, desc, seen = [], [], set()
+    for ch in changes:
+        p = find(all_p, ch["payee"], "Payee")
+        new = " ".join(str(ch.get("new_name") or "").split())
+        if not new:
+            raise RuntimeError(f"new_name missing for payee '{p['name']}'")
+        if len(new) > 500:
+            raise RuntimeError("Payee names are limited to 500 characters")
+        if p["id"] in seen:
+            raise RuntimeError(f"Payee '{p['name']}' is listed twice")
+        seen.add(p["id"])
+        clash = [x for x in all_p if x["id"] != p["id"] and x["name"].lower() == new.lower()]
+        if clash:
+            raise RuntimeError(f"A payee named '{clash[0]['name']}' already exists. YNAB's API can't merge payees: "
+                               f"either move the transactions with update_transactions (payee '{clash[0]['name']}') "
+                               "or merge them in the YNAB app (Manage Payees).")
+        steps.append(("PATCH", f"/budgets/{b}/payees/{p['id']}", {"payee": {"name": new}}))
+        desc.append(f"- '{p['name']}' -> '{new}'")
+    return stage(f"Rename {len(steps)} payee(s) (all their transactions follow):\n" + "\n".join(desc),
+                 "MULTI", None, steps, b)
 
 
 def t_create_transaction(a):
@@ -964,12 +1020,24 @@ TOOLS = [
      obj({"months": {"type": "integer", "description": "History to scan (default 6)"}}), RO),
     ("scheduled", t_scheduled, "Upcoming scheduled transactions (bills, paychecks, transfers) with ids.", obj({}), RO),
     ("update_transactions", t_update_transactions,
-     "Change existing transactions in bulk (category, approve, memo, flag).",
+     "Change existing transactions in bulk (category, payee, approve, memo, flag). A payee name that "
+     "doesn't exist yet creates a new payee.",
      obj({"changes": {"type": "array", "items": {"type": "object", "properties": {
-         "id": {"type": "string"}, "category": {"type": "string"}, "approved": {"type": "boolean"},
+         "id": {"type": "string"}, "category": {"type": "string"}, "payee": {"type": "string"},
+         "approved": {"type": "boolean"},
          "memo": {"type": "string"},
          "flag_color": {"type": "string", "enum": ["", "red", "orange", "yellow", "green", "blue", "purple"]}},
          "required": ["id"]}}}, ["changes"]), RW),
+    ("payees", t_payees, "List payees (transfer payees excluded), optionally filtered by a name substring.",
+     obj({"search": {"type": "string"}, "limit": {"type": "integer", "description": "Max rows (default 200)"}}), RO),
+    ("update_payees", t_update_payees, "Rename one payee (payee + new_name) or many (changes). Renaming changes the "
+     "payee on all its transactions. To merge into an existing payee, use update_transactions with payee instead "
+     "(YNAB's API can't merge or delete payees).",
+     obj({"payee": {"type": "string", "description": "Payee name or id"}, "new_name": {"type": "string"},
+          "changes": {"type": "array", "description": "Several renames at once",
+                      "items": {"type": "object", "properties": {"payee": {"type": "string"},
+                                                                  "new_name": {"type": "string"}},
+                                "required": ["payee", "new_name"]}}}), RW),
     ("create_transaction", t_create_transaction, "Create a transaction (amount in dollars, negative = outflow).",
      obj({"account": {"type": "string"}, "amount": {"type": "number"}, "payee": {"type": "string"},
           "category": {"type": "string"}, "date": {"type": "string", "description": "YYYY-MM-DD (default today)"},

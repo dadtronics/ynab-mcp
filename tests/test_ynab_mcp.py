@@ -60,6 +60,11 @@ SCHEDULED = [{"id": "st1", "date_first": "2026-01-05", "date_next": (date.today(
               "frequency": "monthly", "amount": -15990, "memo": None, "flag_color": None, "account_id": "a1",
               "account_name": "Checking", "payee_id": "p9", "payee_name": "StreamCo", "category_id": "c3",
               "category_name": "Streaming", "deleted": False}]
+PAYEES = [{"id": "p9", "name": "StreamCo", "transfer_account_id": None, "deleted": False},
+          {"id": "p2", "name": "Grocer", "transfer_account_id": None, "deleted": False},
+          {"id": "p3", "name": "GROCER #123", "transfer_account_id": None, "deleted": False},
+          {"id": "p4", "name": "Old Payee", "transfer_account_id": None, "deleted": True},
+          {"id": "tp2", "name": "Transfer : Savings", "transfer_account_id": "a2", "deleted": False}]
 MONTH = {"month": date.today().replace(day=1).isoformat(), "to_be_budgeted": 25000, "income": 3000000,
          "budgeted": 730000, "activity": -578320, "age_of_money": 42, "categories": CATS}
 
@@ -84,6 +89,8 @@ class FakeAPI:
             return {"category": next(c for c in CATS if c["id"] == path.rsplit("/", 1)[1])}
         if "/months/" in path:
             return {"month": MONTH}
+        if path.endswith("/payees"):
+            return {"payees": PAYEES}
         if "/scheduled_transactions" in path:
             return {"scheduled_transactions": SCHEDULED}
         if "/transactions" in path:
@@ -268,6 +275,42 @@ class Tools(unittest.TestCase):
         self.assertIn("No changes", self.run_tool("recent_changes"))
         self.run_tool("confirm", code=code)
         self.assertIn("Move $5.00", self.run_tool("recent_changes"))
+
+    def test_payees_list(self):
+        r = self.run_tool("payees")
+        self.assertIn("3 payees", r)
+        self.assertNotIn("Transfer", r)
+        self.assertNotIn("Old Payee", r)
+        self.assertIn("2 payees matching 'grocer'", self.run_tool("payees", search="grocer"))
+
+    def test_update_payees(self):
+        r = self.run_tool("update_payees", changes=[{"payee": "GROCER #123", "new_name": "Grocer Downtown"},
+                                                    {"payee": "streamco", "new_name": "Stream Co"}])
+        self.assertIn("'GROCER #123' -> 'Grocer Downtown'", r)
+        self.run_tool("confirm", code=self.staged_code(r))
+        self.assertEqual(self.writes(), [("PATCH", "/budgets/last-used/payees/p3", {"payee": {"name": "Grocer Downtown"}}),
+                                         ("PATCH", "/budgets/last-used/payees/p9", {"payee": {"name": "Stream Co"}})])
+        self.staged_code(self.run_tool("update_payees", payee="p2", new_name="Grocery Store"))
+
+    def test_update_payees_refusals(self):
+        for args in ({"payee": "GROCER #123", "new_name": "grocer"},   # clash: can't merge via API
+                     {"payee": "Transfer : Savings", "new_name": "X"},  # transfer payees are excluded
+                     {"payee": "Grocer", "new_name": " "},
+                     {}):
+            with self.assertRaises(RuntimeError, msg=args):
+                self.run_tool("update_payees", **args)
+
+    def test_update_transaction_payee(self):
+        r = self.run_tool("update_transactions", changes=[{"id": "x1", "payee": "grocer"},
+                                                          {"id": "g1", "payee": "Brand New Shop"}])
+        self.assertIn("payee Mystery -> Grocer", r)
+        self.assertIn("Brand New Shop (NEW PAYEE)", r)
+        self.run_tool("confirm", code=self.staged_code(r))
+        body = self.writes()[0][2]["transactions"]
+        self.assertEqual(body[0], {"id": "x1", "payee_id": "p2"})
+        self.assertEqual(body[1], {"id": "g1", "payee_id": None, "payee_name": "Brand New Shop"})
+        with self.assertRaises(RuntimeError):
+            self.run_tool("update_transactions", changes=[{"id": "t1", "payee": "Grocer"}])
 
     def test_scheduled_create_update_delete(self):
         self.assertIn("id st1", self.run_tool("scheduled"))

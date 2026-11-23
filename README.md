@@ -28,12 +28,14 @@ Not affiliated with or endorsed by YNAB.
 | `spending` | Totals by category, group, payee, or month (trends), excluding transfers |
 | `recurring` | Detects subscriptions and other recurring charges, with yearly cost |
 | `scheduled` | Upcoming scheduled transactions, with ids |
+| `payees` | List payees, optionally filtered by name |
 | `debts` | Cards, lines of credit and loans: owed, APR and minimum (loans), and whether each card's payment category covers its balance |
 | `payoff_plan` | Months to debt-free and total interest: minimums vs avalanche vs snowball, with an extra monthly amount. Card APRs aren't in YNAB's API, so pass them in. |
 
 | Write (staged; needs `confirm`) | What it does |
 |---|---|
-| `update_transactions` | Recategorize, approve, memo, flag (bulk) |
+| `update_transactions` | Recategorize, change payee, approve, memo, flag (bulk) |
+| `update_payees` | Rename one or many payees (all their transactions follow). YNAB's API can't merge or delete payees; move transactions with `update_transactions` instead |
 | `create_transaction` | Add a transaction |
 | `transfer` | Record a transfer or card/loan payment between accounts |
 | `create_scheduled` / `update_scheduled` / `delete_scheduled` | Recurring or future transactions: bills, paychecks, scheduled transfers and card/loan payments |
