@@ -141,6 +141,17 @@ def find_category(b, want):
     return find(categories(b), want, "Category")
 
 
+def txn_category(b, want):
+    """Category for a transaction. YNAB silently ignores credit card payment categories on transactions
+    (the row stays Uncategorized), so refuse them up front."""
+    c = find_category(b, want)
+    if c.get("group") == "Credit Card Payments":
+        raise RuntimeError(f"'{c['name']}' is a credit card payment category; YNAB won't put a transaction in it "
+                           "(it would stay Uncategorized). A card payment is a transfer to the card account; "
+                           "interest, fees or a reconciliation adjustment go in a spending category such as Interest.")
+    return c
+
+
 def find_account(b, want):
     accts = [x for x in api("GET", f"/budgets/{b}/accounts")["accounts"] if not x["deleted"] and not x["closed"]]
     return find(accts, want, "Account")
@@ -515,7 +526,7 @@ def t_update_transactions(a):
         if ch.get("category"):
             if t.get("subtransactions"):
                 raise RuntimeError(f"Transaction {t['id']} is a split; recategorize it in YNAB itself")
-            c = find_category(b, ch["category"])
+            c = txn_category(b, ch["category"])
             u["category_id"] = c["id"]
             what.append(f"category {t.get('category_name') or 'Uncategorized'} -> {c['name']}")
         if ch.get("payee"):
@@ -592,7 +603,7 @@ def t_create_transaction(a):
           "payee_name": a.get("payee"), "memo": a.get("memo"), "cleared": "uncleared", "approved": True}
     cname = "Uncategorized"
     if a.get("category"):
-        c = find_category(b, a["category"])
+        c = txn_category(b, a["category"])
         tx["category_id"], cname = c["id"], c["name"]
     return stage(f"Create transaction: {d} | {money(tx['amount'])} | {a.get('payee') or ''} | {cname} | {acc['name']}"
                  f" | {a.get('memo') or ''}", "POST", f"/budgets/{b}/transactions", {"transaction": tx}, b)
