@@ -637,10 +637,17 @@ def _sched_fields(b, a, cur=None):
         dst = find_account(b, a["to_account"])
         body["payee_id"], labels["payee"] = dst["transfer_payee_id"], f"Transfer : {dst['name']}"
         body.pop("payee_name", None)
-    if a.get("to_account") or str(labels.get("payee") or "").startswith("Transfer :"):
+    if a.get("to_account"):
         # A transfer TO another account is money leaving this one: always an outflow, whatever sign was passed.
         if body.get("amount"):
             body["amount"] = -abs(body["amount"])
+    elif cur and (cur.get("transfer_account_id") or str(cur.get("payee_name") or "").startswith("Transfer :")) \
+            and not a.get("payee"):
+        # Existing transfer, not re-targeted: keep its stored direction. YNAB may store it on either leg
+        # (e.g. on the card as +X "Transfer : Checking"), so forcing an outflow here turned payments into
+        # charges on date-only edits. Only the size of a passed amount is used.
+        if a.get("amount") is not None and body.get("amount"):
+            body["amount"] = (1 if (cur.get("amount") or -1) > 0 else -1) * abs(body["amount"])
     elif a.get("payee"):
         body["payee_id"], body["payee_name"], labels["payee"] = None, a["payee"], a["payee"]
     if a.get("category"):
@@ -1053,7 +1060,9 @@ TOOLS = [
           "frequency": {"type": "string", "enum": FREQUENCIES, "description": "Default monthly; 'never' = one-time"}},
          ["account", "date", "amount"]), RW),
     ("update_scheduled", t_update_scheduled, "Change a scheduled transaction (only the fields you pass change). "
-     "Find it by id from the scheduled tool, or by a payee name that matches only one.",
+     "Find it by id from the scheduled tool, or by a payee name that matches only one. "
+     "For an existing transfer, amount sets the size only and its direction is kept; to set the direction, "
+     "pass account (money leaves it) + to_account.",
      obj({"scheduled": {"type": "string", "description": "Id or unique payee name"},
           "account": {"type": "string"}, "date": {"type": "string", "description": "Next occurrence, YYYY-MM-DD"},
           "amount": {"type": "number"}, "payee": {"type": "string"}, "to_account": {"type": "string"},

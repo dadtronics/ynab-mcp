@@ -59,7 +59,13 @@ TXS = [tx(f"n{i}", ago(30 * i + 2), -15990, "StreamCo", "c3", "Streaming") for i
 SCHEDULED = [{"id": "st1", "date_first": "2026-01-05", "date_next": (date.today() + timedelta(days=10)).isoformat(),
               "frequency": "monthly", "amount": -15990, "memo": None, "flag_color": None, "account_id": "a1",
               "account_name": "Checking", "payee_id": "p9", "payee_name": "StreamCo", "category_id": "c3",
-              "category_name": "Streaming", "deleted": False}]
+              "category_name": "Streaming", "deleted": False},
+             # a card payment YNAB stores on the card leg: +$35 into the card from Checking
+             {"id": "st2", "date_first": "2026-01-05", "date_next": (date.today() + timedelta(days=20)).isoformat(),
+              "frequency": "monthly", "amount": 35000, "memo": "Monthly Minimum", "flag_color": None,
+              "account_id": "a3", "account_name": "Example Card", "payee_id": "tp1",
+              "payee_name": "Transfer : Checking", "transfer_account_id": "a1", "category_id": None,
+              "category_name": None, "deleted": False}]
 PAYEES = [{"id": "p9", "name": "StreamCo", "transfer_account_id": None, "deleted": False},
           {"id": "p2", "name": "Grocer", "transfer_account_id": None, "deleted": False},
           {"id": "p3", "name": "GROCER #123", "transfer_account_id": None, "deleted": False},
@@ -346,6 +352,20 @@ class Tools(unittest.TestCase):
         r = self.run_tool("delete_scheduled", scheduled="st1")
         self.run_tool("confirm", code=self.staged_code(r))
         self.assertEqual(self.writes()[-1][:2], ("DELETE", "/budgets/last-used/scheduled_transactions/st1"))
+
+    def test_update_scheduled_transfer_keeps_direction(self):
+        # date-only / amount-only edits of a card-side transfer must not flip a payment into a charge
+        later = (date.today() + timedelta(days=12)).isoformat()
+        for args, want in [({"date": later}, 35000), ({"amount": 40}, 40000), ({"amount": -40}, 40000)]:
+            r = self.run_tool("update_scheduled", scheduled="st2", **args)
+            self.run_tool("confirm", code=self.staged_code(r))
+            self.assertEqual(self.writes()[-1][2]["scheduled_transaction"]["amount"], want, args)
+        # explicit account + to_account still re-anchors it as an outflow from account
+        r = self.run_tool("update_scheduled", scheduled="st2", account="Checking", to_account="Example Card", amount=35)
+        self.assertIn("-$35.00 | Transfer : Example Card | (transfer) | Checking", r)
+        self.run_tool("confirm", code=self.staged_code(r))
+        body = self.writes()[-1][2]["scheduled_transaction"]
+        self.assertEqual((body["account_id"], body["payee_id"], body["amount"]), ("a1", "tp3", -35000))
 
     def test_scheduled_refusals(self):
         for args, msg in [({"date": "2020-01-01"}, "today or later"),
